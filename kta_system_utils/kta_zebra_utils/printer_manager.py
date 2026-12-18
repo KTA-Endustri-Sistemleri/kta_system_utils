@@ -1,5 +1,8 @@
 import socket
+import time
+
 import frappe
+
 
 class ZebraPrinter:
     """
@@ -45,7 +48,9 @@ class ZebraPrinter:
                 "message": f"Sorgu Hatası: {str(e)}"
             }
 
-    def _create_print_log(self, label_doctype, label_name, status, zpl, error=None):
+    def _create_print_log(
+        self, label_doctype, label_name, status, zpl, error=None, commit=True
+    ):
         ZebraPrinterManager.create_print_log(
             label_doctype=label_doctype,
             label_name=label_name,
@@ -53,7 +58,8 @@ class ZebraPrinter:
             status=status,
             zpl=zpl,
             error=error,
-            user=getattr(frappe.session, "user", None) or "Administrator"
+            user=getattr(frappe.session, "user", None) or "Administrator",
+            commit=commit,
         )
 
     def send(self, data, label_doctype=None, label_name=None):
@@ -73,35 +79,161 @@ class ZebraPrinter:
     # Tek bir TCP bağlantısında gönderilecek maksimum ZPL sayısı.
     # Zebra yazıcılar ~32 KB buffer'a sahiptir; büyük batch'lerde overflow riskini önler.
     BATCH_CHUNK_SIZE = 10
+    RECOVERABLE_PAUSED_STATUSES = frozenset(
+        {"Media Out", "Ribbon Out", "Head Open", "Paused"}
+    )
+    STATUS_CHECK_EVERY_CHUNKS = 1
+    STATUS_WAIT_TIMEOUT = 120
+    STATUS_POLL_INTERVAL = 3
 
-    def send_batch(self, data_list, label_doctype=None, label_names=None):
-        """
-        ZPL listesini BATCH_CHUNK_SIZE'lık parçalara bölerek gönderir.
-        Her chunk için ayrı bir TCP bağlantısı açılır; yazıcı buffer'ı taşması önlenir.
+    def _commit_print_logs(self):
+        """Commit buffered print logs once per chunk outside unit tests."""
+        if not getattr(frappe.flags, "in_test", False):
+            frappe.db.commit()
 
-        data_list:   [zpl_str, ...]
-        label_names: [label_name, ...] (data_list ile aynı sırada olmalı)
-        """
+    @staticmethod
+    def _is_ready_status(status_info):
+        """Return True when Zebra ~HS status indicates the printer can accept labels."""
+        if not isinstance(status_info, dict):
+            return False
+        return status_info.get("color") == "green" or status_info.get("status") in (
+            "Ready",
+            "Online",
+        )
+
+    def _wait_until_ready(self, wait_timeout, poll_interval):
+        """Poll recoverable paused states (paper/ribbon/head/pause) until ready or timeout."""
+        status = self.get_detailed_status() or {}
+        if self._is_ready_status(status):
+            return True, status, False
+
+        if status.get("status") not in self.RECOVERABLE_PAUSED_STATUSES:
+            return False, status, False
+
+        if wait_timeout <= 0:
+            return False, status, True
+
+        deadline = time.monotonic() + float(wait_timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False, status, True
+            sleep_sec = min(float(poll_interval), remaining)
+            if sleep_sec > 0:
+                time.sleep(sleep_sec)
+            status = self.get_detailed_status() or {}
+            if self._is_ready_status(status):
+                return True, status, False
+            if status.get("status") not in self.RECOVERABLE_PAUSED_STATUSES:
+                return False, status, False
+
+    def _log_failed_labels(self, data_list, label_doctype, label_names, error_msg):
+        """Log all remaining labels in one chunked transaction as Failed."""
+        errors = []
+        for i, zpl in enumerate(data_list):
+            lbl = label_names[i] if label_names and i < len(label_names) else None
+            self._create_print_log(
+                label_doctype, lbl, "Failed", zpl, error_msg, commit=False
+            )
+            errors.append({"label": lbl, "error": error_msg})
+        self._commit_print_logs()
+        return errors
+
+    def send_batch(
+        self,
+        data_list,
+        label_doctype=None,
+        label_names=None,
+        check_status=True,
+        status_wait_timeout=None,
+        status_poll_interval=None,
+        status_check_every_chunks=None,
+    ):
+        """Send ZPL payloads in BATCH_CHUNK_SIZE chunks with ~HS resume wait and TCP fail-fast."""
         if not data_list:
             return []
 
+        wait_timeout = (
+            self.STATUS_WAIT_TIMEOUT
+            if status_wait_timeout is None
+            else status_wait_timeout
+        )
+        poll_interval = (
+            self.STATUS_POLL_INTERVAL
+            if status_poll_interval is None
+            else status_poll_interval
+        )
+        check_every = (
+            self.STATUS_CHECK_EVERY_CHUNKS
+            if status_check_every_chunks is None
+            else status_check_every_chunks
+        )
+
         all_errors = []
         chunks = [
-            data_list[i:i + self.BATCH_CHUNK_SIZE]
+            data_list[i : i + self.BATCH_CHUNK_SIZE]
             for i in range(0, len(data_list), self.BATCH_CHUNK_SIZE)
         ]
 
         for chunk_idx, chunk in enumerate(chunks):
             start = chunk_idx * self.BATCH_CHUNK_SIZE
-            chunk_names = label_names[start:start + len(chunk)] if label_names else None
-            errors = self._send_single_chunk(chunk, label_doctype, chunk_names)
-            all_errors.extend(errors)
+            chunk_names = (
+                label_names[start : start + len(chunk)] if label_names else None
+            )
+
+            if check_status and check_every > 0 and chunk_idx % check_every == 0:
+                ready, status_info, timed_out = self._wait_until_ready(
+                    wait_timeout, poll_interval
+                )
+                if not ready:
+                    base_msg = (
+                        status_info.get("message")
+                        or status_info.get("status")
+                        or "Yazici Hazir Degil"
+                    )
+                    if timed_out:
+                        wait_val = (
+                            int(wait_timeout)
+                            if wait_timeout >= 1
+                            else round(wait_timeout, 2)
+                        )
+                        err_msg = f"{base_msg} ({wait_val} sn icinde devam edilmedi)"
+                    else:
+                        err_msg = base_msg
+                    rem_names = label_names[start:] if label_names else None
+                    all_errors.extend(
+                        self._log_failed_labels(
+                            data_list[start:], label_doctype, rem_names, err_msg
+                        )
+                    )
+                    break
+
+            chunk_errors, connection_failed = self._send_single_chunk(
+                chunk, label_doctype, chunk_names
+            )
+            all_errors.extend(chunk_errors)
+            if connection_failed:
+                rem_start = start + len(chunk)
+                if rem_start < len(data_list):
+                    err_msg = (
+                        chunk_errors[-1].get("error")
+                        if chunk_errors
+                        else "TCP connection failed"
+                    )
+                    rem_names = label_names[rem_start:] if label_names else None
+                    all_errors.extend(
+                        self._log_failed_labels(
+                            data_list[rem_start:], label_doctype, rem_names, err_msg
+                        )
+                    )
+                break
 
         return all_errors
 
     def _send_single_chunk(self, data_list, label_doctype, label_names):
-        """Tek bir chunk'ı tek TCP bağlantısında sırayla gönderir."""
+        """Send one chunk over a single TCP socket and commit print logs once."""
         errors = []
+        sent_count = 0
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.settimeout(self.timeout)
@@ -110,18 +242,55 @@ class ZebraPrinter:
                     lbl = label_names[i] if label_names and i < len(label_names) else None
                     try:
                         s.sendall(zpl.encode("utf-8"))
-                        self._create_print_log(label_doctype, lbl, "Success", zpl)
+                        self._create_print_log(
+                            label_doctype, lbl, "Success", zpl, commit=False
+                        )
+                        sent_count += 1
                     except Exception as e:
-                        errors.append({"label": lbl, "error": str(e)})
-                        self._create_print_log(label_doctype, lbl, "Failed", zpl, str(e))
+                        frappe.log_error(
+                            f"Batch TCP Error (chunk item): {e}", "ZebraPrinter"
+                        )
+                        err_msg = str(e)
+                        for rem_i in range(i, len(data_list)):
+                            rem_lbl = (
+                                label_names[rem_i]
+                                if label_names and rem_i < len(label_names)
+                                else None
+                            )
+                            self._create_print_log(
+                                label_doctype,
+                                rem_lbl,
+                                "Failed",
+                                data_list[rem_i],
+                                err_msg,
+                                commit=False,
+                            )
+                            errors.append({"label": rem_lbl, "error": err_msg})
+                        self._commit_print_logs()
+                        return errors, True
         except Exception as e:
             frappe.log_error(f"Batch TCP Error (chunk): {e}", "ZebraPrinter")
-            # Bağlantı kurulamadıysa tüm chunk'taki etiketleri Failed logla
-            for i, zpl in enumerate(data_list):
-                lbl = label_names[i] if label_names and i < len(label_names) else None
-                self._create_print_log(label_doctype, lbl, "Failed", zpl, str(e))
-            errors.append({"error": str(e)})
-        return errors
+            err_msg = str(e)
+            for rem_i in range(sent_count, len(data_list)):
+                lbl = (
+                    label_names[rem_i]
+                    if label_names and rem_i < len(label_names)
+                    else None
+                )
+                self._create_print_log(
+                    label_doctype,
+                    lbl,
+                    "Failed",
+                    data_list[rem_i],
+                    err_msg,
+                    commit=False,
+                )
+                errors.append({"label": lbl, "error": err_msg})
+            self._commit_print_logs()
+            return errors, True
+
+        self._commit_print_logs()
+        return errors, False
 
 
     def _parse_hs_response(self, response):
@@ -324,7 +493,16 @@ class ZebraPrinterManager:
         return template.format(data=CleanDataWrapper(data))
 
     @staticmethod
-    def create_print_log(label_doctype, label_name, printer, status, zpl, error=None, user=None):
+    def create_print_log(
+        label_doctype,
+        label_name,
+        printer,
+        status,
+        zpl,
+        error=None,
+        user=None,
+        commit=True,
+    ):
         if not label_doctype or not label_name:
             return
         try:
@@ -339,9 +517,10 @@ class ZebraPrinterManager:
                 "error_message": error,
                 "zpl_payload": zpl[:500] if zpl else None
             }).insert(ignore_permissions=True)
-            frappe.db.commit()
+            if commit and not getattr(frappe.flags, "in_test", False):
+                frappe.db.commit()
         except Exception as e:
-            frappe.log_error(f"Print Log Creation Error: {str(e)}", "KTA Print Log")
+            frappe.log_error(f"Print Log Creation Error: {e!s}", "KTA Print Log")
 
     @staticmethod
     def format_qty(qty):

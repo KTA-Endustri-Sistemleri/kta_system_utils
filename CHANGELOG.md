@@ -1,3 +1,9 @@
+## [1.4.0](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/compare/v1.3.0...v1.4.0) (2026-12-18)
+
+### 🚀 Yeni Özellikler (Features)
+
+* **zebra:** add batch fail-fast, chunk commits, and paper-change resume ([8b1b527](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/commit/8b1b527aa7b2d2447c3b05cf0128f97308a7e6fc))
+
 ## [1.3.0](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/compare/v1.2.2...v1.3.0) (2026-10-27)
 
 ### 🚀 Yeni Özellikler (Features)

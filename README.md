@@ -329,21 +329,26 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
 
 ---
 
-### Toplu Gönderim: `send_batch` ve Chunk Mimarisi
+### Toplu Gönderim: `send_batch` ve Dayanıklı Chunk Mimarisi
 
 Çok sayıda etiketin tek seferde basılması gerektiğinde `ZebraPrinter.send_batch()` kullanılır. Zebra yazıcıların TCP alım tamponu (~32 KB) sınırlı olduğundan büyük listelerde sessiz veri kaybı yaşanabilir. Bu riski önlemek için gönderim `BATCH_CHUNK_SIZE = 10` adetlik parçalara bölünür:
 
 ```
 send_batch([zpl_1, zpl_2, ..., zpl_35])
       │
-      ├─► Chunk 1: [zpl_1  … zpl_10]  → _send_single_chunk() → TCP bağlantısı 1
-      ├─► Chunk 2: [zpl_11 … zpl_20]  → _send_single_chunk() → TCP bağlantısı 2
-      ├─► Chunk 3: [zpl_21 … zpl_30]  → _send_single_chunk() → TCP bağlantısı 3
-      └─► Chunk 4: [zpl_31 … zpl_35]  → _send_single_chunk() → TCP bağlantısı 4
+      ├─► ~HS Sağlık Kontrolü (Ready/Online değilse:
+      │     ├─► Kağıt/Ribon/Kapak/Pause → Otomatik devam için STATUS_WAIT_TIMEOUT (120 sn) bekle
+      │     └─► Offline / Süre Doldu    → Kalan etiketleri Failed logla ve dur)
+      │
+      ├─► Chunk 1: [zpl_1  … zpl_10] → _send_single_chunk() → TCP 1 + Chunk Commit
+      ├─► Chunk 2: [zpl_11 … zpl_20] → _send_single_chunk() → TCP 2 + Chunk Commit
+      └─► TCP Hatası olursa kalan chunk'lar tek seferde Failed loglanır (Fail-Fast)
 ```
 
-- Bir chunk'ta bağlantı hatası oluşursa **yalnızca o chunk** Failed loglanır; diğer chunk'lar etkilenmez.
-- `BATCH_CHUNK_SIZE` sınıf seviyesinde sabittir; ihtiyaca göre değiştirilebilir.
+- **Fail-Fast TCP Koruması:** Bir chunk'ta TCP bağlantısı/gönderimi başarısız olursa kalan tüm etiketler beklemeden tek geçişte `Failed` loglanır ve dönen hata listesinde her kaydın `label` alanı taşınır.
+- **Kağıt Değişimi Sonrası Otomatik Devam (`~HS` Bekleme):** Yazıcı `Media Out`, `Ribbon Out`, `Head Open` veya `Paused` durumuna geçerse `STATUS_WAIT_TIMEOUT` (`120 sn`) boyunca `STATUS_POLL_INTERVAL` (`3 sn`) aralıklarla kontrol edilir; operatör ruloyu kapatıp yazıcı yeniden `Ready` olduğunda kalan chunk'lar otomatik devam eder.
+- **Chunk Başına Tek Commit:** `create_print_log(..., commit=False)` ile her 10'luk chunk sonunda tek `frappe.db.commit()` çalıştırılır.
+- `BATCH_CHUNK_SIZE` sınıf seviyesinde sabittir; `check_status=False` ile `~HS` ön kontrolü istenirse devre dışı bırakılabilir.
 
 ---
 

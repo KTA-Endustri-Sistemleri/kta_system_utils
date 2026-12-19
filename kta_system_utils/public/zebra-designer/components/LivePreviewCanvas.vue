@@ -124,12 +124,27 @@ function getElementFrameStyle(el, idx) {
 	return style;
 }
 
+function getTextContainerStyle(el) {
+	const valignMap = { T: "flex-start", M: "center", B: "flex-end" };
+	const valign = String(el.valign || "T").toUpperCase();
+	return {
+		display: "flex",
+		flexDirection: "column",
+		justifyContent: valignMap[valign] || "flex-start",
+		width: "100%",
+		height: "100%",
+		overflow: "hidden",
+		backgroundColor: el.reverse ? "#000000" : "transparent",
+	};
+}
+
 function getTextStyle(el) {
 	const fhMm = Math.max(1, Number(el.font_height_mm || 4));
 	const fontSizePx = Math.max(4, fhMm * PX_PER_MM_BASE);
 	const alignMap = { L: "left", C: "center", R: "right" };
 	const maxLines = Math.max(1, parseInt(el.max_lines ?? 1, 10) || 1);
 	const style = {
+		width: "100%",
 		fontSize: `${fontSizePx}px`,
 		lineHeight: "1.08",
 		textAlign: alignMap[String(el.align || "L").toUpperCase()] || "left",
@@ -138,7 +153,6 @@ function getTextStyle(el) {
 				? '"Courier New", ui-monospace, monospace'
 				: '"Arial", "Helvetica Neue", Helvetica, sans-serif',
 		color: el.reverse ? "#ffffff" : "#000000",
-		backgroundColor: el.reverse ? "#000000" : "transparent",
 	};
 	if (maxLines === 1) {
 		style.display = "block";
@@ -157,7 +171,7 @@ function getTextStyle(el) {
 		if (Math.abs(clamped - 1) > 0.05) {
 			style.transform = `scaleX(${clamped.toFixed(3)})`;
 			style.transformOrigin =
-				el.align === "C" ? "center top" : el.align === "R" ? "right top" : "left top";
+				el.align === "C" ? "center center" : el.align === "R" ? "right center" : "left center";
 		}
 	}
 	return style;
@@ -373,8 +387,10 @@ onMounted(async () => {
 						:style="getElementFrameStyle(el, idx)"
 					>
 						<!-- Text -->
-						<div v-if="el.type === 'text'" class="zd-pv-text" :style="getTextStyle(el)">
-							{{ resolveValue(el.content) }}
+						<div v-if="el.type === 'text'" class="zd-pv-text-wrap" :style="getTextContainerStyle(el)">
+							<div class="zd-pv-text" :style="getTextStyle(el)">
+								{{ resolveValue(el.content) }}
+							</div>
 						</div>
 
 						<!-- 1D Barcode -->
@@ -533,9 +549,16 @@ onMounted(async () => {
 	pointer-events: none;
 }
 
-.zd-pv-text {
+.zd-pv-text-wrap {
 	width: 100%;
 	height: 100%;
+	overflow: hidden;
+}
+
+.zd-pv-text {
+	width: 100%;
+	height: auto;
+	max-height: 100%;
 	display: -webkit-box;
 	-webkit-box-orient: vertical;
 	overflow: hidden;

@@ -18,6 +18,7 @@ _BARCODE_STRIP_RE = re.compile(r"[\r\n^~]")
 
 _VALID_ROTATIONS = {"N", "R", "I", "B"}
 _VALID_ALIGNMENTS = {"L", "C", "R"}
+_VALID_VALIGNS = {"T", "M", "B"}
 _VALID_QR_EC = {"L", "M", "Q", "H"}
 _VALID_COLORS = {"B", "W"}
 
@@ -220,7 +221,9 @@ def convert_image_bytes_to_gfa(
     }
 
 
-def _compile_text_element(el: dict, x: int, y: int, w: int, rot: str, dpi: int) -> str:
+def _compile_text_element(
+    el: dict, x: int, y: int, w: int, h: int, rot: str, dpi: int
+) -> str:
     font = str(el.get("font") or "0")
     fh = max(1, mm_to_dots(el.get("font_height_mm", 4.0), dpi))
     font_width_mm = el.get("font_width_mm")
@@ -228,10 +231,46 @@ def _compile_text_element(el: dict, x: int, y: int, w: int, rot: str, dpi: int) 
     align = str(el.get("align") or "L").upper()
     if align not in _VALID_ALIGNMENTS:
         raise ValueError(f"Invalid text alignment: {align!r}")
+    valign = str(el.get("valign") or "T").upper()
+    if valign not in _VALID_VALIGNS:
+        raise ValueError(f"Invalid text vertical alignment: {valign!r}")
     max_lines = max(1, int(el.get("max_lines", 1) or 1))
-    reverse_cmd = "^FR" if el.get("reverse") else ""
-    compiled = _compile_content(el.get("content", ""), escape_zpl_text_value)
-    return f"^FO{x},{y}{reverse_cmd}^A{font}{rot},{fh},{fw}^FB{w},{max_lines},0,{align},0^FH\\^FD{compiled}^FS"
+    raw_content = "" if el.get("content") is None else str(el.get("content"))
+    explicit_lines = max(1, len(raw_content.splitlines()) if raw_content else 1)
+    line_count = min(max_lines, explicit_lines)
+    text_h = fh * line_count
+    spare = max(0, h - text_h)
+    if valign == "M":
+        v_offset = spare // 2
+    elif valign == "B":
+        v_offset = spare
+    else:
+        v_offset = 0
+
+    if rot == "I":
+        text_x, text_y = x, y + (spare - v_offset)
+    elif rot == "R":
+        text_x, text_y = x + (spare - v_offset), y
+    elif rot == "B":
+        text_x, text_y = x + v_offset, y
+    else:
+        text_x, text_y = x, y + v_offset
+
+    is_reverse = bool(el.get("reverse"))
+    reverse_cmd = "^FR" if is_reverse else ""
+    compiled = _compile_content(raw_content, escape_zpl_text_value)
+    text_cmd = f"^FO{text_x},{text_y}{reverse_cmd}^A{font}{rot},{fh},{fw}^FB{w},{max_lines},0,{align},0^FH\\^FD{compiled}^FS"
+    if is_reverse:
+        eff_w = max(1, w)
+        eff_h = h if h > 0 else max(1, round(fh * max_lines * 1.15))
+        if rot in ("R", "B"):
+            box_w, box_h = eff_h, eff_w
+        else:
+            box_w, box_h = eff_w, eff_h
+        box_t = max(1, min(box_w, box_h))
+        bg_cmd = f"^FO{x},{y}^GB{box_w},{box_h},{box_t},B,0^FS"
+        return f"{bg_cmd}\n{text_cmd}"
+    return text_cmd
 
 
 def _compile_barcode_1d_element(el: dict, x: int, y: int, h: int, rot: str) -> str:
@@ -268,7 +307,24 @@ def _compile_barcode_2d_element(el: dict, x: int, y: int, rot: str) -> str:
     raise ValueError(f"Unsupported 2D barcode symbology: {symbology!r}")
 
 
-def _compile_shape_element(el: dict, x: int, y: int, w: int, h: int, dpi: int) -> str:
+def _compile_shape_element(el: dict, rot: str, dpi: int) -> str:
+    x_mm = float(el.get("x", 0) or 0)
+    y_mm = float(el.get("y", 0) or 0)
+    w_mm = float(el.get("w", 0) or 0)
+    h_mm = float(el.get("h", 0) or 0)
+    if rot in ("R", "B"):
+        eff_x_mm = max(0.0, x_mm + (w_mm - h_mm) / 2.0)
+        eff_y_mm = max(0.0, y_mm + (h_mm - w_mm) / 2.0)
+        x = mm_to_dots(eff_x_mm, dpi)
+        y = mm_to_dots(eff_y_mm, dpi)
+        w = mm_to_dots(h_mm, dpi)
+        h = mm_to_dots(w_mm, dpi)
+    else:
+        x = mm_to_dots(x_mm, dpi)
+        y = mm_to_dots(y_mm, dpi)
+        w = mm_to_dots(w_mm, dpi)
+        h = mm_to_dots(h_mm, dpi)
+
     filled = bool(el.get("filled", False))
     if filled:
         thickness = max(1, min(w, h))
@@ -319,13 +375,13 @@ def compile_layout_to_zpl(
             raise ValueError(f"Invalid element rotation: {rot!r}")
 
         if el_type == "text":
-            lines.append(_compile_text_element(el, x, y, w, rot, dpi))
+            lines.append(_compile_text_element(el, x, y, w, h, rot, dpi))
         elif el_type == "barcode_1d":
             lines.append(_compile_barcode_1d_element(el, x, y, h, rot))
         elif el_type == "barcode_2d":
             lines.append(_compile_barcode_2d_element(el, x, y, rot))
         elif el_type in ("line", "box"):
-            lines.append(_compile_shape_element(el, x, y, w, h, dpi))
+            lines.append(_compile_shape_element(el, rot, dpi))
         elif el_type == "image":
             lines.append(_compile_image_element(el, x, y))
         else:

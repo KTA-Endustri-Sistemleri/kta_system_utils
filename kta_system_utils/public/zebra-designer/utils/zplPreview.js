@@ -4,6 +4,7 @@ const BARCODE_STRIP_RE = /[\r\n^~]/g;
 
 const VALID_ROTATIONS = new Set(["N", "R", "I", "B"]);
 const VALID_ALIGNMENTS = new Set(["L", "C", "R"]);
+const VALID_VALIGNS = new Set(["T", "M", "B"]);
 const VALID_QR_EC = new Set(["L", "M", "Q", "H"]);
 const VALID_COLORS = new Set(["B", "W"]);
 
@@ -120,7 +121,7 @@ function compileContent(content, staticFn) {
   return parts.join("");
 }
 
-function compileTextElement(el, x, y, w, rot, dpi) {
+function compileTextElement(el, x, y, w, h, rot, dpi) {
   const font = String(el.font || "0");
   const fh = Math.max(1, mmToDots(el.font_height_mm ?? 4.0, dpi));
   const rawFw = el.font_width_mm;
@@ -130,10 +131,48 @@ function compileTextElement(el, x, y, w, rot, dpi) {
       : String(Math.max(1, mmToDots(rawFw, dpi)));
   const rawAlign = String(el.align || "L").toUpperCase();
   const align = VALID_ALIGNMENTS.has(rawAlign) ? rawAlign : "L";
+  const rawValign = String(el.valign || "T").toUpperCase();
+  const valign = VALID_VALIGNS.has(rawValign) ? rawValign : "T";
   const maxLines = Math.max(1, parseInt(el.max_lines ?? 1, 10) || 1);
-  const reverseCmd = el.reverse ? "^FR" : "";
-  const compiled = compileContent(el.content ?? "", escapeZplTextValue);
-  return `^FO${x},${y}${reverseCmd}^A${font}${rot},${fh},${fw}^FB${w},${maxLines},0,${align},0^FH\\^FD${compiled}^FS`;
+  const rawContent = el.content === null || el.content === undefined ? "" : String(el.content);
+  const explicitLines = rawContent ? Math.max(1, rawContent.split(/\r\n|\n|\r/).length) : 1;
+  const lineCount = Math.min(maxLines, explicitLines);
+  const textH = fh * lineCount;
+  const spare = Math.max(0, h - textH);
+  let vOffset = 0;
+  if (valign === "M") {
+    vOffset = Math.floor(spare / 2);
+  } else if (valign === "B") {
+    vOffset = spare;
+  }
+
+  let textX = x;
+  let textY = y + vOffset;
+  if (rot === "I") {
+    textX = x;
+    textY = y + (spare - vOffset);
+  } else if (rot === "R") {
+    textX = x + (spare - vOffset);
+    textY = y;
+  } else if (rot === "B") {
+    textX = x + vOffset;
+    textY = y;
+  }
+
+  const isReverse = Boolean(el.reverse);
+  const reverseCmd = isReverse ? "^FR" : "";
+  const compiled = compileContent(rawContent, escapeZplTextValue);
+  const textCmd = `^FO${textX},${textY}${reverseCmd}^A${font}${rot},${fh},${fw}^FB${w},${maxLines},0,${align},0^FH\\^FD${compiled}^FS`;
+  if (isReverse) {
+    const effW = Math.max(1, w);
+    const effH = h > 0 ? h : Math.max(1, Math.round(fh * maxLines * 1.15));
+    const boxW = rot === "R" || rot === "B" ? effH : effW;
+    const boxH = rot === "R" || rot === "B" ? effW : effH;
+    const boxT = Math.max(1, Math.min(boxW, boxH));
+    const bgCmd = `^FO${x},${y}^GB${boxW},${boxH},${boxT},B,0^FS`;
+    return `${bgCmd}\n${textCmd}`;
+  }
+  return textCmd;
 }
 
 function compileBarcode1dElement(el, x, y, h, rot) {
@@ -173,7 +212,29 @@ function compileBarcode2dElement(el, x, y, rot) {
   throw new Error(`Unsupported 2D barcode symbology: ${symbology}`);
 }
 
-function compileShapeElement(el, x, y, w, h, dpi) {
+function compileShapeElement(el, rot, dpi) {
+  const xMm = Number(el.x ?? 0);
+  const yMm = Number(el.y ?? 0);
+  const wMm = Number(el.w ?? 0);
+  const hMm = Number(el.h ?? 0);
+  let x;
+  let y;
+  let w;
+  let h;
+  if (rot === "R" || rot === "B") {
+    const effXMm = Math.max(0, xMm + (wMm - hMm) / 2);
+    const effYMm = Math.max(0, yMm + (hMm - wMm) / 2);
+    x = mmToDots(effXMm, dpi);
+    y = mmToDots(effYMm, dpi);
+    w = mmToDots(hMm, dpi);
+    h = mmToDots(wMm, dpi);
+  } else {
+    x = mmToDots(xMm, dpi);
+    y = mmToDots(yMm, dpi);
+    w = mmToDots(wMm, dpi);
+    h = mmToDots(hMm, dpi);
+  }
+
   const filled = Boolean(el.filled);
   const thickness = filled
     ? Math.max(1, Math.min(w, h))
@@ -232,13 +293,13 @@ export function compileZplPreview(layout = {}, meta = {}) {
     const rot = VALID_ROTATIONS.has(rawRot) ? rawRot : "N";
 
     if (elType === "text") {
-      lines.push(compileTextElement(el, x, y, w, rot, dpi));
+      lines.push(compileTextElement(el, x, y, w, h, rot, dpi));
     } else if (elType === "barcode_1d") {
       lines.push(compileBarcode1dElement(el, x, y, h, rot));
     } else if (elType === "barcode_2d") {
       lines.push(compileBarcode2dElement(el, x, y, rot));
     } else if (elType === "line" || elType === "box") {
-      lines.push(compileShapeElement(el, x, y, w, h, dpi));
+      lines.push(compileShapeElement(el, rot, dpi));
     } else if (elType === "image") {
       lines.push(compileImageElement(el, x, y));
     } else {

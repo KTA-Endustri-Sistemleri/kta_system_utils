@@ -128,6 +128,14 @@ function getElementStyle(el, idx) {
 	};
 }
 
+function getTextContainerStyle(el) {
+	const valignMap = { T: "flex-start", M: "center", B: "flex-end" };
+	const valign = String(el.valign || "T").toUpperCase();
+	return {
+		justifyContent: valignMap[valign] || "flex-start",
+	};
+}
+
 function getTextPreviewStyle(el) {
 	const fhMm = Math.max(1, Number(el.font_height_mm || 4));
 	const alignMap = { L: "left", C: "center", R: "right" };
@@ -149,7 +157,7 @@ function getTextPreviewStyle(el) {
 		if (Math.abs(clamped - 1) > 0.05) {
 			style.transform = `scaleX(${clamped.toFixed(3)})`;
 			style.transformOrigin =
-				el.align === "C" ? "center top" : el.align === "R" ? "right top" : "left top";
+				el.align === "C" ? "center center" : el.align === "R" ? "right center" : "left center";
 		}
 	}
 	return style;
@@ -659,13 +667,15 @@ onBeforeUnmount(() => {
 							v-if="el.type === 'text'"
 							class="zd-el-text-body"
 							:class="{ 'is-reverse-text': Boolean(el.reverse) }"
-							:style="getTextPreviewStyle(el)"
+							:style="getTextContainerStyle(el)"
 						>
-							<template v-for="(part, pIdx) in tokenizeContent(el.content)" :key="pIdx">
-								<span v-if="part.isToken" class="zd-token-badge">{{ part.value }}</span>
-								<span v-else>{{ part.value }}</span>
-							</template>
-							<span v-if="!el.content" class="zd-empty-label">Metin</span>
+							<div class="zd-el-text-inner" :style="getTextPreviewStyle(el)">
+								<template v-for="(part, pIdx) in tokenizeContent(el.content)" :key="pIdx">
+									<span v-if="part.isToken" class="zd-token-badge">{{ part.value }}</span>
+									<span v-else>{{ part.value }}</span>
+								</template>
+								<span v-if="!el.content" class="zd-empty-label">Metin</span>
+							</div>
 						</div>
 
 						<!-- 1D Barcode element -->
@@ -993,10 +1003,17 @@ onBeforeUnmount(() => {
 .zd-el-text-body {
 	width: 100%;
 	height: 100%;
+	display: flex;
+	flex-direction: column;
 	overflow: hidden;
 	line-height: 1.12;
 	padding: 1px 2px;
 	color: #111827;
+}
+
+.zd-el-text-inner {
+	width: 100%;
+	overflow: hidden;
 	white-space: pre-wrap;
 	word-break: break-word;
 }

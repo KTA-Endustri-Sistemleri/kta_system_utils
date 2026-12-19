@@ -1,7 +1,54 @@
+import json
 import socket
 import time
 
 import frappe
+
+
+class _EmptyDataValue(str):
+    """Empty string sentinel that safely swallows chained attribute lookups."""
+
+    def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return self
+
+
+_EMPTY_DATA_VALUE = _EmptyDataValue("")
+
+
+class CleanDataWrapper:
+    """Recursively wrap nested dicts and Frappe Documents for str.format dot access."""
+
+    def __init__(self, obj):
+        self._obj = obj
+
+    def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        obj = self._obj
+        if obj is None:
+            return _EMPTY_DATA_VALUE
+        val = None
+        if isinstance(obj, dict):
+            val = obj.get(name)
+        else:
+            try:
+                val = getattr(obj, name)
+            except AttributeError:
+                get_fn = getattr(obj, "get", None)
+                if callable(get_fn):
+                    val = get_fn(name)
+        if val is None:
+            return _EMPTY_DATA_VALUE
+        if isinstance(val, dict) or (
+            callable(getattr(val, "get", None)) and callable(getattr(val, "as_dict", None))
+        ):
+            return CleanDataWrapper(val)
+        return val
+
+    def __str__(self):
+        return "" if self._obj is None else str(self._obj)
 
 
 class ZebraPrinter:
@@ -466,7 +513,7 @@ class ZebraPrinterManager:
     def format_data(doctype_name, data):
         """KTA Zebra Templates üzerinden ZPL şablonuna veriyi basar. Şablon cache'lenir."""
         cache_key = f"kta_zebra_template_{doctype_name}"
-        template = frappe.cache().get_value(cache_key)
+        template = frappe.cache().get_value(cache_key, expires=True)
 
         if not template:
             doc = frappe.get_doc("KTA Zebra Templates", doctype_name, ignore_permissions=True)
@@ -476,21 +523,87 @@ class ZebraPrinterManager:
             # 1 saatlik cache
             frappe.cache().set_value(cache_key, template, expires_in_sec=3600)
 
-        class CleanDataWrapper:
-            def __init__(self, obj):
-                self._obj = obj
-            def __getattr__(self, name):
-                val = None
-                try:
-                    val = getattr(self._obj, name)
-                except AttributeError:
-                    if hasattr(self._obj, "get"):
-                        val = self._obj.get(name)
-                if val is None:
-                    return ""
-                return val
-
         return template.format(data=CleanDataWrapper(data))
+
+    @staticmethod
+    def _get_template_meta(template_name):
+        """Return cached template metadata and parsed data_sources dict."""
+        meta_cache_key = f"kta_zebra_template_meta_{template_name}"
+        meta = frappe.cache().get_value(meta_cache_key, expires=True)
+        if not meta:
+            doc = frappe.get_doc("KTA Zebra Templates", template_name, ignore_permissions=True)
+            meta = {
+                "editor_mode": doc.get("editor_mode") or "Raw ZPL",
+                "primary_doctype": doc.get("primary_doctype") or "",
+                "zebra_template": doc.get("zebra_template") or "",
+                "data_sources_json": doc.get("data_sources_json") or "",
+            }
+            frappe.cache().set_value(meta_cache_key, meta, expires_in_sec=3600)
+
+        raw_ds = meta.get("data_sources_json")
+        if raw_ds:
+            try:
+                data_sources = json.loads(raw_ds) if isinstance(raw_ds, str) else raw_ds
+            except (TypeError, ValueError) as exc:
+                frappe.throw(
+                    f"Invalid Data Sources JSON in KTA Zebra Templates '{template_name}': {exc}",
+                    frappe.ValidationError,
+                )
+        else:
+            data_sources = {}
+
+        if isinstance(data_sources, dict) and not data_sources.get("primary_doctype") and meta.get("primary_doctype"):
+            data_sources = dict(data_sources)
+            data_sources["primary_doctype"] = meta["primary_doctype"]
+        return meta, data_sources
+
+    @staticmethod
+    def resolve_template_data(
+        template_name: str,
+        docname: str | None = None,
+        extra_data: dict | None = None,
+        ignore_permissions: bool = False,
+    ) -> dict | list[dict]:
+        """Resolve declarative template data sources for a template and optional docname."""
+        from kta_system_utils.kta_zebra_utils.data_resolver import resolve_context
+
+        _, data_sources = ZebraPrinterManager._get_template_meta(template_name)
+        return resolve_context(
+            data_sources,
+            docname=docname,
+            row_index=None,
+            extra_data=extra_data,
+            ignore_permissions=ignore_permissions,
+        )
+
+    @staticmethod
+    def render_template(
+        template_name: str,
+        docname: str | None = None,
+        extra_data: dict | None = None,
+        ignore_permissions: bool = False,
+    ) -> str | list[str]:
+        """Resolve template data and render ZPL in a single sanitized pass."""
+        from kta_system_utils.kta_zebra_utils.data_resolver import (
+            render_zpl_with_context,
+            resolve_context,
+        )
+
+        meta, data_sources = ZebraPrinterManager._get_template_meta(template_name)
+        zpl_template = meta.get("zebra_template")
+        if not zpl_template:
+            frappe.throw(f"Zebra Template not found in KTA Zebra Templates for: {template_name}")
+
+        context = resolve_context(
+            data_sources,
+            docname=docname,
+            row_index=None,
+            extra_data=extra_data,
+            ignore_permissions=ignore_permissions,
+        )
+        if isinstance(context, list):
+            return [render_zpl_with_context(zpl_template, ctx, sanitize_dynamic=True) for ctx in context]
+        return render_zpl_with_context(zpl_template, context, sanitize_dynamic=True)
 
     @staticmethod
     def create_print_log(

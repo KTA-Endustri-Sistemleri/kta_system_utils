@@ -8,7 +8,19 @@
  "field_order": [
   "section_break_ds1h",
   "doctype_name",
-  "zebra_template"
+  "editor_mode",
+  "primary_doctype",
+  "column_break_label_settings",
+  "label_width_mm",
+  "label_height_mm",
+  "dpi",
+  "print_darkness",
+  "print_speed",
+  "section_break_zpl",
+  "zebra_template",
+  "visual_data_section",
+  "layout_json",
+  "data_sources_json"
  ],
  "fields": [
   {
@@ -24,15 +36,86 @@
    "unique": 1
   },
   {
+   "default": "Raw ZPL",
+   "fieldname": "editor_mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Editor Mode",
+   "options": "Raw ZPL\nVisual"
+  },
+  {
+   "fieldname": "primary_doctype",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Primary DocType",
+   "options": "DocType"
+  },
+  {
+   "fieldname": "column_break_label_settings",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "100",
+   "fieldname": "label_width_mm",
+   "fieldtype": "Float",
+   "label": "Label Width (mm)"
+  },
+  {
+   "default": "50",
+   "fieldname": "label_height_mm",
+   "fieldtype": "Float",
+   "label": "Label Height (mm)"
+  },
+  {
+   "default": "203",
+   "fieldname": "dpi",
+   "fieldtype": "Select",
+   "label": "DPI",
+   "options": "203\n300"
+  },
+  {
+   "description": "Optional printer darkness (0-30, emits ^MD)",
+   "fieldname": "print_darkness",
+   "fieldtype": "Int",
+   "label": "Print Darkness"
+  },
+  {
+   "description": "Optional print speed (2-12, emits ^PR)",
+   "fieldname": "print_speed",
+   "fieldtype": "Int",
+   "label": "Print Speed"
+  },
+  {
+   "fieldname": "section_break_zpl",
+   "fieldtype": "Section Break",
+   "label": "ZPL"
+  },
+  {
    "fieldname": "zebra_template",
-   "fieldtype": "Text",
+   "fieldtype": "Long Text",
    "label": "Zebra Template"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "visual_data_section",
+   "fieldtype": "Section Break",
+   "label": "Visual Designer Data"
+  },
+  {
+   "fieldname": "layout_json",
+   "fieldtype": "Long Text",
+   "label": "Layout JSON"
+  },
+  {
+   "fieldname": "data_sources_json",
+   "fieldtype": "Long Text",
+   "label": "Data Sources JSON"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2025-06-11 22:50:59.232077",
+ "modified": "2026-12-19 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "kta_zebra_utils",
  "name": "KTA Zebra Templates",

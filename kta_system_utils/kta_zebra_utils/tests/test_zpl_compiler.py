@@ -196,3 +196,220 @@ class TestZplCompiler(unittest.TestCase):
         res_dither = convert_image_bytes_to_gfa(buf3.getvalue(), width_mm=2, height_mm=2, dpi=203, dither=True)
         self.assertGreater(len(res_dither["gfa_data"]), 0)
 
+    def test_reverse_text_emits_black_background_box(self):
+        layout = {
+            "elements": [
+                {
+                    "id": "rev_n",
+                    "type": "text",
+                    "x": 2,
+                    "y": 1,
+                    "w": 10.01,
+                    "h": 5,
+                    "content": "KTA",
+                    "font": "0",
+                    "font_height_mm": 4.88,
+                    "font_width_mm": 5.76,
+                    "align": "L",
+                    "max_lines": 1,
+                    "rotation": "N",
+                    "reverse": True,
+                },
+                {
+                    "id": "rev_r",
+                    "type": "text",
+                    "x": 10,
+                    "y": 10,
+                    "w": 20,
+                    "h": 6,
+                    "content": "SIDE",
+                    "font": "0",
+                    "font_height_mm": 4,
+                    "align": "L",
+                    "max_lines": 1,
+                    "rotation": "R",
+                    "reverse": True,
+                },
+                {
+                    "id": "rev_zero_h",
+                    "type": "text",
+                    "x": 5,
+                    "y": 20,
+                    "w": 15,
+                    "h": 0,
+                    "content": "AUTO",
+                    "font": "0",
+                    "font_height_mm": 4,
+                    "align": "L",
+                    "max_lines": 1,
+                    "rotation": "N",
+                    "reverse": True,
+                },
+                {
+                    "id": "normal",
+                    "type": "text",
+                    "x": 5,
+                    "y": 30,
+                    "w": 15,
+                    "h": 5,
+                    "content": "PLAIN",
+                    "font": "0",
+                    "font_height_mm": 4,
+                    "align": "L",
+                    "max_lines": 1,
+                    "rotation": "N",
+                    "reverse": False,
+                },
+            ]
+        }
+        zpl = compile_layout_to_zpl(layout, width_mm=100, height_mm=60, dpi=203)
+        self.assertIn(
+            "^FO16,8^GB80,40,40,B,0^FS\n^FO16,8^FR^A0N,39,46^FB80,1,0,L,0^FH\\^FDKTA^FS",
+            zpl,
+        )
+        # Rotated reverse text swaps background box (w, h) -> (h, w); valign="T" puts R text at x + (h - fh)
+        w_r = mm_to_dots(20, 203)
+        h_r = mm_to_dots(6, 203)
+        fh_r = mm_to_dots(4, 203)
+        tx_r = 80 + max(0, h_r - fh_r)
+        self.assertIn(
+            f"^FO80,80^GB{h_r},{w_r},{min(h_r, w_r)},B,0^FS\n^FO{tx_r},80^FR^A0R,",
+            zpl,
+        )
+        # h == 0 falls back to positive height box based on fh * max_lines * 1.15
+        fh_auto = mm_to_dots(4, 203)
+        expected_h = max(1, round(fh_auto * 1 * 1.15))
+        w_auto = mm_to_dots(15, 203)
+        self.assertIn(
+            f"^FO40,160^GB{w_auto},{expected_h},{min(w_auto, expected_h)},B,0^FS\n^FO40,160^FR^A0N,",
+            zpl,
+        )
+        # Non-reverse text must NOT emit a ^GB box immediately before it
+        self.assertNotIn("^GB120,40,40,B,0^FS\n^FO40,240^A0N", zpl)
+        self.assertIn("\n^FO40,240^A0N,", zpl)
+
+    def test_rotated_line_and_box_center_rotation(self):
+        layout = {
+            "elements": [
+                {
+                    "id": "line_r",
+                    "type": "line",
+                    "x": 58.06,
+                    "y": 31.03,
+                    "w": 11.01,
+                    "h": 0.5,
+                    "rotation": "R",
+                    "thickness_mm": 0.5,
+                    "color": "B",
+                    "filled": False,
+                    "rounding": 0,
+                    "reverse": False,
+                },
+                {
+                    "id": "line_b",
+                    "type": "line",
+                    "x": 58.06,
+                    "y": 31.03,
+                    "w": 11.01,
+                    "h": 0.5,
+                    "rotation": "B",
+                    "thickness_mm": 0.5,
+                    "color": "B",
+                },
+                {
+                    "id": "line_i",
+                    "type": "line",
+                    "x": 58.06,
+                    "y": 31.03,
+                    "w": 11.01,
+                    "h": 0.5,
+                    "rotation": "I",
+                    "thickness_mm": 0.5,
+                    "color": "B",
+                },
+                {
+                    "id": "box_r",
+                    "type": "box",
+                    "x": 10,
+                    "y": 20,
+                    "w": 20,
+                    "h": 10,
+                    "rotation": "R",
+                    "thickness_mm": 0.5,
+                    "color": "B",
+                    "filled": False,
+                    "rounding": 1,
+                },
+            ]
+        }
+        zpl = compile_layout_to_zpl(layout, width_mm=100, height_mm=60, dpi=203)
+        lines = zpl.splitlines()
+        self.assertEqual(lines[4], "^FO506,206^GB4,88,4,B,0^FS")
+        self.assertEqual(lines[5], "^FO506,206^GB4,88,4,B,0^FS")
+        self.assertEqual(lines[6], "^FO464,248^GB88,4,4,B,0^FS")
+        # Box (10,20,20,10) rotated R around center -> x=15, y=15, w=10, h=20
+        bx = mm_to_dots(15, 203)
+        by = mm_to_dots(15, 203)
+        bw = mm_to_dots(10, 203)
+        bh = mm_to_dots(20, 203)
+        bt = mm_to_dots(0.5, 203)
+        self.assertEqual(lines[7], f"^FO{bx},{by}^GB{bw},{bh},{bt},B,1^FS")
+
+    def test_text_vertical_alignment_top_middle_bottom_and_reverse(self):
+        # Exact date badge math: 579/203*25.4=72.45mm, 8/203*25.4=1.00mm, 202->25.27mm, 40->5.00mm, 26->3.25mm
+        base = {
+            "type": "text",
+            "x": 72.5,
+            "y": 1,
+            "w": 25.3,
+            "h": 5,
+            "content": "2026-12-18",
+            "font": "0",
+            "font_height_mm": 3.25,
+            "font_width_mm": 2.75,
+            "align": "C",
+            "max_lines": 1,
+            "rotation": "N",
+            "reverse": True,
+        }
+        zpl_default = compile_layout_to_zpl({"elements": [{**base, "id": "d"}]}, 100, 60, 203)
+        zpl_top = compile_layout_to_zpl({"elements": [{**base, "id": "t", "valign": "T"}]}, 100, 60, 203)
+        zpl_mid = compile_layout_to_zpl({"elements": [{**base, "id": "m", "valign": "M"}]}, 100, 60, 203)
+        zpl_bot = compile_layout_to_zpl({"elements": [{**base, "id": "b", "valign": "B"}]}, 100, 60, 203)
+
+        self.assertIn("^FO579,8^GB202,40,40,B,0^FS\n^FO579,8^FR^A0N,26,22^FB202,1,0,C,0^FH\\^FD2026-12-18^FS", zpl_default)
+        self.assertIn("^FO579,8^GB202,40,40,B,0^FS\n^FO579,8^FR^A0N,26,22^FB202,1,0,C,0^FH\\^FD2026-12-18^FS", zpl_top)
+        self.assertIn("^FO579,8^GB202,40,40,B,0^FS\n^FO579,15^FR^A0N,26,22^FB202,1,0,C,0^FH\\^FD2026-12-18^FS", zpl_mid)
+        self.assertIn("^FO579,8^GB202,40,40,B,0^FS\n^FO579,22^FR^A0N,26,22^FB202,1,0,C,0^FH\\^FD2026-12-18^FS", zpl_bot)
+
+        # Rotated R with valign M shifts text_x symmetrically
+        rot_el = {
+            "id": "r_mid",
+            "type": "text",
+            "x": 10,
+            "y": 10,
+            "w": 20,
+            "h": 10,
+            "content": "SIDE",
+            "font": "0",
+            "font_height_mm": 4,
+            "align": "L",
+            "valign": "M",
+            "max_lines": 1,
+            "rotation": "R",
+            "reverse": True,
+        }
+        zpl_rot = compile_layout_to_zpl({"elements": [rot_el]}, 100, 60, 203)
+        rx = mm_to_dots(10, 203)
+        ry = mm_to_dots(10, 203)
+        rh = mm_to_dots(10, 203)
+        rw = mm_to_dots(20, 203)
+        rfh = mm_to_dots(4, 203)
+        spare = rh - rfh
+        expected_tx = rx + (spare - spare // 2)
+        self.assertIn(f"^FO{rx},{ry}^GB{rh},{rw},{min(rh, rw)},B,0^FS\n^FO{expected_tx},{ry}^FR^A0R,", zpl_rot)
+
+        # Invalid valign raises ValueError
+        with self.assertRaises(ValueError):
+            compile_layout_to_zpl({"elements": [{**base, "id": "bad", "valign": "X"}]}, 100, 60, 203)
+

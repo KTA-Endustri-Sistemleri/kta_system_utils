@@ -523,7 +523,7 @@ async function copyZpl() {
 							/>
 						</label>
 						<label class="zd-field">
-							<span>Hizalama</span>
+							<span>Yatay Hizalama</span>
 							<select
 								class="zd-select"
 								:value="selected.align || 'L'"
@@ -532,6 +532,18 @@ async function copyZpl() {
 								<option value="L">Sol</option>
 								<option value="C">Orta</option>
 								<option value="R">Sağ</option>
+							</select>
+						</label>
+						<label class="zd-field">
+							<span>Dikey Hizalama</span>
+							<select
+								class="zd-select"
+								:value="selected.valign || 'T'"
+								@change="patchSelected({ valign: $event.target.value }, true)"
+							>
+								<option value="T">Üst</option>
+								<option value="M">Orta</option>
+								<option value="B">Alt</option>
 							</select>
 						</label>
 						<label class="zd-field">

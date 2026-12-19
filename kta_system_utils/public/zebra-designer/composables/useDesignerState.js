@@ -77,6 +77,7 @@ function buildDefaultElement(type, overrides = {}) {
       font_height_mm: Number(overrides.font_height_mm ?? 4),
       font_width_mm: overrides.font_width_mm ?? null,
       align: overrides.align ?? "L",
+      valign: overrides.valign ?? "T",
       max_lines: Number(overrides.max_lines ?? 1),
       reverse: Boolean(overrides.reverse ?? false),
     };

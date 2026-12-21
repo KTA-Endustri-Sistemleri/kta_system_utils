@@ -1,3 +1,17 @@
+## [1.5.0](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/compare/v1.4.0...v1.5.0) (2026-12-21)
+
+### 🚀 Yeni Özellikler (Features)
+
+* **zebra:** add System Manager designer API endpoints ([3d5f30f](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/commit/3d5f30f72434871e9cc2785294433483af18b7c5))
+* **zebra:** add Vue 3 visual label designer page and dual canvases ([eae2a03](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/commit/eae2a03feb7e3bb6cc991e19344481e4d1fc627d))
+* **zebra:** add ZPL compiler, GFA RLE encoder, and ZPL-to-visual parser ([57e93f7](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/commit/57e93f76ee1b88fcc9473e1065e93219ac70d4b7))
+* **zebra:** extend KTA Zebra Templates schema and multi-table data resolver ([2773c38](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/commit/2773c388d4b233be80e7f3837aa86272398c4cdd))
+* **zebra:** support shape rotation, reverse text boxes, and vertical alignment ([0853fc2](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/commit/0853fc22ba7a3cb17daa5073985693274184eff7))
+
+### 🐛 Hata Düzeltmeleri (Bug Fixes)
+
+* **zebra:** handle post-chunk busy and transient offline in send_batch ([d758363](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/commit/d758363b07c682e03166f52d92ae6478246761cb))
+
 ## [1.4.0](https://github.com/KTA-Endustri-Sistemleri/kta_system_utils/compare/v1.3.0...v1.4.0) (2026-12-18)
 
 ### 🚀 Yeni Özellikler (Features)

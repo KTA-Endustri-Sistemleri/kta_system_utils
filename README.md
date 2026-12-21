@@ -336,17 +336,21 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
 ```
 send_batch([zpl_1, zpl_2, ..., zpl_35])
       │
+      ├─► Chunklar arası bekleme: INTER_CHUNK_DELAY (0.5 sn) — port 9100 kapanış payı
       ├─► ~HS Sağlık Kontrolü (Ready/Online değilse:
-      │     ├─► Kağıt/Ribon/Kapak/Pause → Otomatik devam için STATUS_WAIT_TIMEOUT (120 sn) bekle
-      │     └─► Offline / Süre Doldu    → Kalan etiketleri Failed logla ve dur)
+      │     ├─► Kağıt/Ribon/Kapak/Pause/Buffer Full → STATUS_WAIT_TIMEOUT (120 sn) bekle
+      │     ├─► Busy (connect OK, recv timeout)     → BUSY_FALLBACK_RETRIES (3) sonrası gönderime devam
+      │     ├─► Geçici Offline (chunk_idx > 0)      → TRANSIENT_OFFLINE_RETRIES (4) × 2 sn tekrar dene
+      │     └─► Offline (ilk chunk / deneme bitti)  → Kalan etiketleri Failed logla ve dur)
       │
       ├─► Chunk 1: [zpl_1  … zpl_10] → _send_single_chunk() → TCP 1 + Chunk Commit
-      ├─► Chunk 2: [zpl_11 … zpl_20] → _send_single_chunk() → TCP 2 + Chunk Commit
-      └─► TCP Hatası olursa kalan chunk'lar tek seferde Failed loglanır (Fail-Fast)
+      ├─► Chunk 2: [zpl_11 … zpl_20] → _send_single_chunk() → TCP 2 (connect retry: 2) + Chunk Commit
+      └─► TCP Hatası (denemeler biterse) olursa kalan chunk'lar tek seferde Failed loglanır (Fail-Fast)
 ```
 
-- **Fail-Fast TCP Koruması:** Bir chunk'ta TCP bağlantısı/gönderimi başarısız olursa kalan tüm etiketler beklemeden tek geçişte `Failed` loglanır ve dönen hata listesinde her kaydın `label` alanı taşınır.
-- **Kağıt Değişimi Sonrası Otomatik Devam (`~HS` Bekleme):** Yazıcı `Media Out`, `Ribbon Out`, `Head Open` veya `Paused` durumuna geçerse `STATUS_WAIT_TIMEOUT` (`120 sn`) boyunca `STATUS_POLL_INTERVAL` (`3 sn`) aralıklarla kontrol edilir; operatör ruloyu kapatıp yazıcı yeniden `Ready` olduğunda kalan chunk'lar otomatik devam eder.
+- **Fail-Fast & Geçici TCP Koruması:** İlk bağlantıda (`s.connect`) geçici `timeout` / `ConnectionRefusedError` alınırsa mükerrer baskı riski olmadan `TCP_CONNECT_RETRIES` (`2` deneme, `TCP_CONNECT_RETRY_DELAY = 1.5 sn`) ile tekrar denenir. Denemeler tükenirse veya gönderim sırasında kopma olursa kalan tüm etiketler tek geçişte `Failed` loglanır ve dönen hata listesinde her kaydın `label` alanı taşınır.
+- **Chunk'lar Arası Bekleme ve Geçici Offline/Busy Toleransı:** Zebra port `9100` oturumunun kapanması ve ilk 10 etiketin işlenmesi için chunk'lar arası `INTER_CHUNK_DELAY` (`0.5 sn`) beklenir. `chunk_idx > 0` iken `~HS` sorgusu geçici `Offline` dönerse `TRANSIENT_OFFLINE_RETRIES` (`4` deneme, `2.0 sn` aralıkla) tekrar sorgulanır; `connect()` başarılı olup yalnızca `~HS` yanıtı (`recv`) timeout verirse `Busy` kabul edilir ve `BUSY_FALLBACK_RETRIES` (`3`) denemeden sonra baskıya devam edilir.
+- **Kağıt Değişimi ve Tampon Doluluğu (`~HS` Bekleme):** Yazıcı `Media Out`, `Ribbon Out`, `Head Open`, `Paused` veya `Buffer Full` (`s1_parts[5] == "1"`) durumuna geçerse `STATUS_WAIT_TIMEOUT` (`120 sn`) boyunca `STATUS_POLL_INTERVAL` (`3 sn`) aralıklarla kontrol edilir; yazıcı yeniden `Ready` olduğunda kalan chunk'lar otomatik devam eder.
 - **Chunk Başına Tek Commit:** `create_print_log(..., commit=False)` ile her 10'luk chunk sonunda tek `frappe.db.commit()` çalıştırılır.
 - `BATCH_CHUNK_SIZE` sınıf seviyesinde sabittir; `check_status=False` ile `~HS` ön kontrolü istenirse devre dışı bırakılabilir.
 
